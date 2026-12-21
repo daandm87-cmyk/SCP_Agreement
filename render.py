@@ -216,7 +216,8 @@ def build_index_html(day_results):
 
   <img id="dayImage" src="{first_day['png_filename']}" alt="SCP Agreement map">
 
-  <p class="footer">v2: GFS + ECMWF + CMC GDPS. Opacity reflects model agreement.</p>
+  <p class="footer">GFS + ECMWF + CMC + ICON + UKMO. Opacity reflects model agreement.
+    &middot; <a href="ensemble/">Ensemble version (Day 1-15)</a></p>
 
   <script>
     const days = {days_json};

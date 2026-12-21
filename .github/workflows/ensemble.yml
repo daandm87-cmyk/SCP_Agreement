@@ -1,0 +1,126 @@
+name: Generate SCP Ensemble map
+
+# Manual trigger. Renders the cross-stacked ensemble version (ECMWF ENS +
+# GEFS + GEPS, Day 1-15) to docs/ensemble/ for GitHub Pages. Days run in
+# 5 parallel jobs; a final job collects the PNGs and builds the page. A
+# failed day job only loses its own days.
+on:
+  workflow_dispatch:
+    inputs:
+      start_date:
+        description: "Day 1 date (YYYY-MM-DD, 00Z). Leave blank for tomorrow."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: scp-ensemble
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      start: ${{ steps.s.outputs.start }}
+    steps:
+      - id: s
+        env:
+          START_INPUT: ${{ github.event.inputs.start_date }}
+        run: |
+          if [ -n "$START_INPUT" ]; then
+            if ! [[ "$START_INPUT" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+              echo "start_date must look like 2026-12-24"; exit 1
+            fi
+            s="$START_INPUT"
+          else
+            s=$(date -u -d tomorrow +%F)
+          fi
+          echo "start=$s" >> "$GITHUB_OUTPUT"
+          echo "Day 1 = $s 00Z"
+
+  days:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - { from: 1,  to: 3 }
+          - { from: 4,  to: 6 }
+          - { from: 7,  to: 9 }
+          - { from: 10, to: 12 }
+          - { from: 13, to: 15 }
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Miniforge / conda
+        uses: conda-incubator/setup-miniconda@v3
+        with:
+          miniforge-version: latest
+          activate-environment: scp_agreement
+          environment-file: environment.yml
+          auto-activate: true
+          auto-update-conda: false
+
+      - name: Render days ${{ matrix.shard.from }}-${{ matrix.shard.to }}
+        shell: bash -el {0}
+        env:
+          START: ${{ needs.plan.outputs.start }}
+          FROM: ${{ matrix.shard.from }}
+          TO: ${{ matrix.shard.to }}
+        run: |
+          python ens_main.py --start-date "$START" --day-from "$FROM" \
+            --day-to "$TO" --out shard --no-index
+
+      - name: Upload days
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shard-${{ matrix.shard.from }}
+          path: shard/
+          if-no-files-found: ignore
+          retention-days: 3
+
+  publish:
+    needs: days
+    if: always() && needs.days.result != 'cancelled'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Collect days
+        uses: actions/download-artifact@v4
+        with:
+          pattern: shard-*
+          merge-multiple: true
+          path: new
+
+      - name: Build page
+        run: |
+          if ! ls new/ens_day*.png >/dev/null 2>&1; then
+            echo "No ensemble day was rendered"; exit 1
+          fi
+          rm -rf docs/ensemble
+          mkdir -p docs/ensemble
+          cp new/ens_day* docs/ensemble/
+          python3 ens_index.py docs/ensemble
+
+      - name: Commit and push
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A docs/ensemble
+          if git diff --staged --quiet; then
+            echo "No changes to commit."; exit 0
+          fi
+          git commit -m "Update SCP ensemble maps $(date -u +'%Y-%m-%d %H:%M UTC')"
+          for i in 1 2 3; do
+            git pull --rebase && git push && exit 0
+            sleep 10
+          done
+          exit 1

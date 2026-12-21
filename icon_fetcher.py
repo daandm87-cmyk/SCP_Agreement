@@ -1,23 +1,22 @@
 """
 DWD ICON global data fetcher.
 
-Downloads directly from DWD Open Data (verified against live listings on
-2026-11-22):
+Downloads directly from DWD Open Data, "v1" layout (verified against live
+listings on 2026-12-21; the old /weather/nwp/icon/grib/... tree with
+bz2 files was removed some time between 2026-11-22 and 2026-12-21):
 
-    https://opendata.dwd.de/weather/nwp/icon/grib/{HH}/{var}/
-        icon_global_icosahedral_{kind}_{YYYYMMDDHH}_{fff}[_{lev}]_{VAR}.grib2.bz2
+    https://opendata.dwd.de/weather/nwp/v1/m/icon/p/{PARAM}/
+        [lvt1/100/lv1/{level_Pa}/] r/{YYYY-MM-DD}T{HH}%3A00/s/PT{fff}H00M.grib2
 
-    HH    = run hour 00/06/12/18. DWD keeps only the latest run of each hour
-            (~24 h of history).
-    fff   = forecast hour: hourly 000-078, then 3-hourly; 00/12Z runs reach
-            180 h (Day 7.5), 06/18Z runs 120 h.
-    kind  = single-level | pressure-level | time-invariant
+    PARAM  = CAPE_ML, U_10M, V_10M (single level); U, V, FI (isobaric:
+             lvt1/100 = GRIB level type 100, lv1 = level in Pa, e.g. 85000);
+             CLAT, CLON (cell centres, step PT000H00M; cached per run)
+    run    = 00/06/12/18Z; DWD keeps the last 4 runs (~24 h).
+    fff    = hourly 000-078, then 3-hourly; 00/12Z reach 180 h (Day 7.5),
+             06/18Z 120 h.
 
-Fields pulled per valid time (13 files, ~3 MB each, bz2-compressed GRIB2):
-
-    single-level   CAPE_ML, U_10M, V_10M
-    pressure-level {lev}_U, {lev}_V, {lev}_FI for lev in 1000/925/850/700/500
-    time-invariant CLAT, CLON (cell centres; cached per run)
+Fields per valid time: 13 plain (uncompressed) GRIB2 files, ~3 MB each:
+CAPE_ML, U_10M, V_10M, and U/V/FI at 1000/925/850/700/500 hPa.
 
 ICON Open Data has no CIN, so mlcin is returned as NaN (same as ECMWF).
 
@@ -28,7 +27,6 @@ and 0-6 km shear are derived from pressure-level winds and real geopotential
 height exactly as in ecmwf_fetcher.
 """
 
-import bz2
 import tempfile
 import urllib.error
 import urllib.request
@@ -44,7 +42,7 @@ from scipy.spatial import Delaunay
 import scp_math
 
 
-ICON_BASE = "https://opendata.dwd.de/weather/nwp/icon/grib"
+ICON_BASE = "https://opendata.dwd.de/weather/nwp/v1/m/icon/p"
 ICON_AVAILABILITY_LAG_HOURS = 4    # the HEAD probe confirms availability
 ICON_MAX_FXX = {0: 180, 12: 180, 6: 120, 18: 120}
 HTTP_TIMEOUT_S = 120
@@ -58,16 +56,16 @@ GRID_LATS = np.arange(20.0, 55.0 + 1e-6, 0.25)
 GRID_LONS = np.arange(-130.0, -60.0 + 1e-6, 0.25)
 _PAD_DEG = 1.0
 
-# key -> (directory, kind, level or None, VAR, expected cfgrib name)
+# key -> (PARAM, isobaric level hPa or None, expected cfgrib name)
 FIELDS = {
-    "cape": ("cape_ml", "single-level", None, "CAPE_ML", "CAPE_ML"),
-    "u10":  ("u_10m",   "single-level", None, "U_10M",   "u10"),
-    "v10":  ("v_10m",   "single-level", None, "V_10M",   "v10"),
+    "cape": ("CAPE_ML", None, "CAPE_ML"),
+    "u10":  ("U_10M",   None, "u10"),
+    "v10":  ("V_10M",   None, "v10"),
 }
 for _p in PRESSURE_LEVELS:
-    FIELDS[f"u{_p}"] = ("u",  "pressure-level", _p, "U",  "u")
-    FIELDS[f"v{_p}"] = ("v",  "pressure-level", _p, "V",  "v")
-    FIELDS[f"z{_p}"] = ("fi", "pressure-level", _p, "FI", "z")
+    FIELDS[f"u{_p}"] = ("U",  _p, "u")
+    FIELDS[f"v{_p}"] = ("V",  _p, "v")
+    FIELDS[f"z{_p}"] = ("FI", _p, "z")
 
 # run_init -> (cell index array, LinearNDInterpolator template)
 _grid_cache = {}
@@ -88,12 +86,10 @@ def candidate_icon_runs(target_valid_time: pd.Timestamp):
             yield run_init, fxx
 
 
-def _url(run_init, fxx, directory, kind, level, var):
-    run = run_init.strftime("%Y%m%d%H")
-    lev = f"{level}_" if level is not None else ""
-    step = "" if kind == "time-invariant" else f"{fxx:03d}_"
-    return (f"{ICON_BASE}/{run_init.hour:02d}/{directory}/"
-            f"icon_global_icosahedral_{kind}_{run}_{step}{lev}{var}.grib2.bz2")
+def _url(run_init, fxx, param, level=None):
+    lev = f"lvt1/100/lv1/{int(level) * 100}/" if level is not None else ""
+    return (f"{ICON_BASE}/{param}/{lev}r/{run_init:%Y-%m-%dT%H}%3A00/s/"
+            f"PT{fxx:03d}H00M.grib2")
 
 
 def _request(url, method="GET"):
@@ -115,13 +111,14 @@ def _exists(url):
         return False
 
 
-def _download_grib(url, tmp_dir: Path) -> Path:
-    local = tmp_dir / url.rsplit("/", 1)[-1].removesuffix(".bz2")
+def _download_grib(url, tmp_dir: Path, key: str) -> Path:
+    # every v1 file is named PT{fff}H00M.grib2, so name the local copy by key
+    local = tmp_dir / f"{key}.grib2"
     try:
         with _request(url) as resp:
-            local.write_bytes(bz2.decompress(resp.read()))
+            local.write_bytes(resp.read())
     except RuntimeError as e:
-        raise RuntimeError(f"ICON {url.rsplit('/', 1)[-1]}: {e}") from None
+        raise RuntimeError(f"ICON {key}: {e} ({url})") from None
     return local
 
 
@@ -146,9 +143,9 @@ def _grid_for_run(run_init, tmp_dir):
     if run_init in _grid_cache:
         return _grid_cache[run_init]
     clat = _open_values(_download_grib(
-        _url(run_init, 0, "clat", "time-invariant", None, "CLAT"), tmp_dir), "tlat")
+        _url(run_init, 0, "CLAT"), tmp_dir, "clat"), "tlat")
     clon = _open_values(_download_grib(
-        _url(run_init, 0, "clon", "time-invariant", None, "CLON"), tmp_dir), "tlon")
+        _url(run_init, 0, "CLON"), tmp_dir, "clon"), "tlon")
     clon = np.where(clon > 180, clon - 360, clon)
     idx = np.where((clat >= GRID_LATS[0] - _PAD_DEG) & (clat <= GRID_LATS[-1] + _PAD_DEG)
                    & (clon >= GRID_LONS[0] - _PAD_DEG) & (clon <= GRID_LONS[-1] + _PAD_DEG))[0]
@@ -169,8 +166,8 @@ def fetch_icon(target_valid_time: pd.Timestamp,
                            f"(00/12Z reach F180, DWD keeps ~24 h)")
     chosen = None
     for run_init, fxx in candidates:
-        d, kind, lev, var, _ = FIELDS["cape"]
-        if _exists(_url(run_init, fxx, d, kind, lev, var)):
+        param, lev, _ = FIELDS["cape"]
+        if _exists(_url(run_init, fxx, param, lev)):
             chosen = (run_init, fxx)
             break
     if chosen is None:
@@ -184,8 +181,8 @@ def fetch_icon(target_valid_time: pd.Timestamp,
         tmp_dir = Path(td)
         idx, tri = _grid_for_run(run_init, tmp_dir)
         out = {}
-        for key, (d, kind, lev, var, name) in FIELDS.items():
-            path = _download_grib(_url(run_init, fxx, d, kind, lev, var), tmp_dir)
+        for key, (param, lev, name) in FIELDS.items():
+            path = _download_grib(_url(run_init, fxx, param, lev), tmp_dir, key)
             vals = _open_values(path, name, lev)[idx]
             out[key] = LinearNDInterpolator(tri, vals)(gx, gy)
             path.unlink()

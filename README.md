@@ -38,6 +38,31 @@ Output is pushed to `docs/index.html` for GitHub Pages.
 - **ICON is interpolated** from its icosahedral grid to 0.25 deg before SRH
   derivation; UKMO is read as a CONUS slab via HTTP range requests.
 
+## Ensemble version (`docs/ensemble/`)
+
+A second, separate product: the same SCP idea, but stacking three
+ensembles instead of five deterministic models. Day 1-15, 00Z.
+
+| Ensemble | Members | CAPE | SRH |
+|---|---|---|---|
+| ECMWF ENS (Google/Azure mirror) | 50 | most-unstable | derived from pressure levels |
+| GEFS (AWS) | 31 | mixed-layer + CIN | native 0-3 km HLCY |
+| GEPS (MSC Datamart) | 21 | surface-based + CIN | derived from pressure levels + real heights |
+
+1. Every member gets the same fixed-layer SCP as the deterministic map,
+   on a common 0.5 deg grid.
+2. Each ensemble becomes a probability: the share of its members with
+   SCP > 2 (the deterministic map's "agrees" threshold).
+3. **Color** = mean of the three probabilities, each ensemble weighted
+   equally (ECMWF's 50 members can't outvote the others).
+   **Opacity** = how many ensembles reach 30%, using the deterministic
+   map's opacity rule (fewer than 2 hidden, all 3 opaque).
+4. Small side panels show each ensemble's own probability, so you can see
+   which one drives a signal (e.g. MUCAPE makes ECMWF run hot).
+
+Runs from `.github/workflows/ensemble.yml` (manual), as 5 parallel jobs of
+3 days each; one failed job only loses its own days.
+
 ## File structure
 
 ```
@@ -55,6 +80,11 @@ SCP_Agreement/
 ├── cmc_fetcher.py              # CMC GDPS pull from MSC Datamart + SRH/shear derivation
 ├── icon_fetcher.py             # DWD ICON global pull + regrid + SRH/shear derivation
 ├── ukmo_fetcher.py             # Met Office Global (AWS) CONUS-slab read + SRH/shear derivation
+├── ens_main.py                 # ensemble version: per-member SCP -> per-system P -> stack
+├── ens_common.py               # shared ensemble helpers (HTTP, subsetting, SRH for members)
+├── ens_ecmwf.py / ens_gefs.py / ens_geps.py   # one fetcher per ensemble
+├── ens_render.py               # combined + per-system panel PNG
+├── ens_index.py                # docs/ensemble/index.html (stdlib only)
 ├── render.py                   # matplotlib/cartopy map + HTML wrapper
 ├── environment.yml             # conda env spec
 └── README.md

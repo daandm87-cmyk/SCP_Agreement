@@ -1,13 +1,13 @@
 name: Generate SCP Agreement map
 
-# Manual trigger from the Actions tab. An optional valid_time input lets
-# you target a specific UTC valid time; otherwise the default in main.py
-# (next Monday 00Z) is used.
+# Manual trigger from the Actions tab. An optional valid_time input sets
+# Day 1 (only its date is used: Day 1 = that date 00Z); otherwise main.py's
+# default (tomorrow 00Z) is used.
 on:
   workflow_dispatch:
     inputs:
       valid_time:
-        description: "Target valid time (UTC, ISO format, e.g. 2026-05-25T00:00:00). Leave blank for default."
+        description: "Day 1 date (UTC, e.g. 2026-05-25 or 2026-05-25T00:00:00). Leave blank for tomorrow."
         required: false
         default: ""
 
@@ -42,9 +42,16 @@ jobs:
 
       - name: Run pipeline
         shell: bash -el {0}
+        env:
+          VALID_INPUT: ${{ github.event.inputs.valid_time }}
         run: |
-          if [ -n "${{ github.event.inputs.valid_time }}" ]; then
-            python main.py --valid-time "${{ github.event.inputs.valid_time }}"
+          # main.py takes --start-date (Day 1, 00Z); use the input's date part
+          if [ -n "$VALID_INPUT" ]; then
+            d="${VALID_INPUT%%T*}"
+            if ! [[ "$d" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+              echo "valid_time must start with a date like 2026-05-25"; exit 1
+            fi
+            python main.py --start-date "$d"
           else
             python main.py
           fi
@@ -58,5 +65,10 @@ jobs:
             echo "No changes to commit."
           else
             git commit -m "Update SCP_Agreement maps $(date -u +'%Y-%m-%d %H:%M UTC')"
-            git push
+            # the ensemble workflow also pushes to this branch
+            for i in 1 2 3; do
+              git pull --rebase && git push && exit 0
+              sleep 10
+            done
+            exit 1
           fi
