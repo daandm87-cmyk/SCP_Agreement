@@ -1,1 +1,1 @@
-{"day": 1, "valid": "2026-12-22 00:00:00", "png": "ens_day01.png", "systems": {"ECMWF-ENS": {"run": "20/12Z", "fxx": 36, "members": 50}, "GEFS": {"run": "20/18Z", "fxx": 30, "members": 31}, "GEPS": {"run": "20/12Z", "fxx": 36, "members": 21}}, "failed": []}
+{"day": 1, "valid": "2026-12-22 00:00:00", "png": "ens_day01.png", "systems": {"ECMWF-ENS": {"run": "21/00Z", "fxx": 24, "members": 50}, "GEFS": {"run": "21/06Z", "fxx": 18, "members": 31}, "GEPS": {"run": "21/00Z", "fxx": 24, "members": 21}}, "failed": []}
